@@ -22,7 +22,7 @@ const CONFIG = {
   COL_FILE: '이수증',
   STATUS_DONE: '제출',              // 제출하면 제출상태 칸에 들어갈 값
 
-  ROOT_FOLDER_NAME: '연수 이수증',                 // 내 드라이브에 만들어질 폴더
+  ROOT_FOLDER_NAME: '연수 이수증',                 // 내 드라이브의 이 폴더에 저장 (없으면 새로 만듦)
   TRAINING_NAME: '직장 내 장애인식개선교육',       // 그 안에 만들어질 하위 폴더
 
   // true: 이수증에서 입력한 이름을 못 찾으면 제출을 막음
@@ -325,7 +325,18 @@ function getRootFolder_() {
       if (!f.isTrashed()) return f;
     } catch (e) { /* 폴더가 지워졌으면 새로 만듦 */ }
   }
-  const f = DriveApp.createFolder(CONFIG.ROOT_FOLDER_NAME);
+  // 이미 만들어 둔 같은 이름의 폴더가 있으면 그 폴더를 사용
+  const me = Session.getEffectiveUser().getEmail();
+  const it = DriveApp.getFoldersByName(CONFIG.ROOT_FOLDER_NAME);
+  let f = null;
+  while (it.hasNext()) {
+    const c = it.next();
+    if (c.isTrashed()) continue;
+    let owner = '';
+    try { owner = c.getOwner() ? c.getOwner().getEmail() : ''; } catch (e) {}
+    if (!owner || owner === me) { f = c; break; }
+  }
+  if (!f) f = DriveApp.createFolder(CONFIG.ROOT_FOLDER_NAME);
   props.setProperty('ROOT_FOLDER_ID', f.getId());
   return f;
 }
