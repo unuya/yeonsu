@@ -98,6 +98,9 @@
     <input type="text" id="number" placeholder="이수증에 적힌 연수번호">
     <div class="chips" id="chips"></div>
 
+    <label for="doneDate">이수일자</label>
+    <input type="text" id="doneDate" placeholder="예: 2026-11-30" inputmode="numeric">
+
     <button id="btnConfirm">이 번호로 제출</button>
     <button class="ghost" id="btnBack">다시 올리기</button>
     <div id="msg3"></div>
@@ -289,9 +292,10 @@
   });
 
   function openStep2(res) {
-    $('who').textContent = currentName + ' 선생님, 아래 번호가 이수증과 같은지 확인해 주세요.';
+    $('who').textContent = currentName + ' 선생님, 연수번호와 이수일자가 이수증과 같은지 확인해 주세요.';
     const c = res.candidates || [];
     $('number').value = c[0] || '';
+    $('doneDate').value = res.doneDate || '';
 
     const chips = $('chips');
     chips.innerHTML = '';
@@ -326,10 +330,14 @@
   $('btnConfirm').addEventListener('click', async () => {
     const num = $('number').value.trim();
     if (!num) return showMsg('msg3', 'err', '연수번호를 입력해 주세요.');
+    const doneDate = $('doneDate').value.trim().replace(/[.\/]/g, '-').replace(/-+$/, '');
+    if (doneDate && !/^\d{4}-\d{1,2}-\d{1,2}$/.test(doneDate)) {
+      return showMsg('msg3', 'err', '이수일자를 2026-11-30 형식으로 입력해 주세요.');
+    }
     const btn = $('btnConfirm');
     setBusy(btn, true, '제출하는 중…');
     try {
-      const r = await api({ action: 'confirm', token: token, number: num });
+      const r = await api({ action: 'confirm', token: token, number: num, doneDate: doneDate });
       $('doneText').textContent = r.name + ' 선생님, 연수번호 ' + r.number + ' 제출이 완료되었어요.';
       show('step3');
     } catch (e) {

@@ -10,25 +10,26 @@
 
 /***** 설정: 필요하면 여기만 고치세요 *****/
 const CONFIG = {
-  SPREADSHEET_ID: '',            // 비워 두면 이 스크립트가 붙어 있는 시트를 사용
-  SHEET_NAME: '명단',             // 명단이 있는 탭 이름
-  HEADER_ROW: 1,                  // 제목이 있는 행
+  SPREADSHEET_ID: '1SSlv6_1VDWL8CmlIHN-XVa5EuZeuH5fEbcJG9NYOsmU',
+  SHEET_NAME: '이수증 수합 현황',   // 명단이 있는 탭 이름
+  HEADER_ROW: 9,                    // 제목(성명, 연수번호 …)이 있는 행
 
-  // 1행 제목 이름 (이름 열만 필수, 나머지는 없으면 자동으로 만들어짐)
-  COL_NAME: '이름',
+  // 제목 이름 (성명·연수번호 열은 필수, 이수증 열은 없으면 자동으로 만들어짐)
+  COL_NAME: '성명',
   COL_NUMBER: '연수번호',
+  COL_DONE_DATE: '이수일자',
+  COL_STATUS: '제출상태',
   COL_FILE: '이수증',
-  COL_DATE: '제출일시',
-  COL_CHECK: '확인',
+  STATUS_DONE: '제출',              // 제출하면 제출상태 칸에 들어갈 값
 
-  ROOT_FOLDER_NAME: '연수 이수증',  // 내 드라이브에 만들어질 폴더
-  TRAINING_NAME: '2026 연수',       // 그 안에 만들어질 하위 폴더 (연수 이름으로 바꾸세요)
+  ROOT_FOLDER_NAME: '연수 이수증',                 // 내 드라이브에 만들어질 폴더
+  TRAINING_NAME: '직장 내 장애인식개선교육',       // 그 안에 만들어질 하위 폴더
 
   // true: 이수증에서 입력한 이름을 못 찾으면 제출을 막음
-  // false: 제출은 받되 시트 '확인' 칸에 "이름 확인 필요"라고 표시 (글자 인식 오류 대비)
+  // false: 제출은 받되 연수번호 칸에 "이름 확인 필요" 메모를 남김 (글자 인식 오류 대비)
   BLOCK_NAME_MISMATCH: false,
 
-  MAX_MB: 10,                     // 올릴 수 있는 파일 최대 크기
+  MAX_MB: 10,                       // 올릴 수 있는 파일 최대 크기
 
   // 학교 코드: 비워 두면 주소를 아는 누구나 사용 가능.
   // 값을 넣으면(예: '1234') 교직원이 처음 한 번 이 코드를 입력해야 명단을 보고 제출할 수 있음.
@@ -52,7 +53,7 @@ function doPost(e) {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     checkCode_(body.code);
     if (body.action === 'analyze') return analyzeCertificate(body);
-    if (body.action === 'confirm') return confirmSubmission(body.token, body.number);
+    if (body.action === 'confirm') return confirmSubmission(body.token, body.number, body.doneDate);
     throw new Error('알 수 없는 요청이에요.');
   });
 }
@@ -148,12 +149,13 @@ function analyzeCertificate(payload) {
     token: token,
     nameFound: nameFound,
     candidates: extractNumbers_(text),
+    doneDate: extractDoneDate_(text),
     readOk: text.trim().length > 0
   };
 }
 
 /***** 2단계: 확인한 번호로 시트에 입력 *****/
-function confirmSubmission(token, number) {
+function confirmSubmission(token, number, doneDate) {
   const cache = CacheService.getScriptCache();
   const raw = cache.get('p_' + String(token || ''));
   if (!raw) throw new Error('확인 시간이 지났어요. 처음부터 다시 올려 주세요.');
@@ -162,6 +164,8 @@ function confirmSubmission(token, number) {
   number = String(number || '').replace(/\s+/g, ' ').trim();
   if (!number) throw new Error('연수번호를 입력해 주세요.');
   if (number.length > 60) throw new Error('연수번호가 너무 길어요. 다시 확인해 주세요.');
+  const done = parseDate_(doneDate);
+  if (String(doneDate || '').trim() && !done) throw new Error('이수일자를 2026-11-30 형식으로 입력해 주세요.');
 
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -179,12 +183,14 @@ function confirmSubmission(token, number) {
 
     // 시트 입력 (이전 제출 파일은 지우지 않고 링크만 새 파일로 바뀜)
     const safeNumber = /^[=+\-@]/.test(number) ? "'" + number : number;
-    sh.getRange(row, cols.number).setNumberFormat('@').setValue(safeNumber);
+    const numCell = sh.getRange(row, cols.number);
+    numCell.setNumberFormat('@').setValue(safeNumber);
+    numCell.setNote(p.nameFound ? '' : '이름 확인 필요: 이수증에서 "' + p.name + '" 이름을 찾지 못했어요.');
+    if (cols.doneDate && done) sh.getRange(row, cols.doneDate).setValue(done).setNumberFormat('yyyy-mm-dd');
+    if (cols.status) sh.getRange(row, cols.status).setValue(CONFIG.STATUS_DONE);
     sh.getRange(row, cols.file).setRichTextValue(
       SpreadsheetApp.newRichTextValue().setText('이수증 보기').setLinkUrl(file.getUrl()).build()
     );
-    sh.getRange(row, cols.date).setValue(new Date()).setNumberFormat('yyyy-mm-dd hh:mm');
-    sh.getRange(row, cols.check).setValue(p.nameFound ? '' : '이름 확인 필요');
 
     cache.remove('p_' + token);
   } finally {
@@ -232,6 +238,35 @@ function extractNumbers_(text) {
   return out.slice(0, 5);
 }
 
+/***** 이수일자 찾기 *****/
+function extractDoneDate_(text) {
+  const t = String(text || '');
+  const D = '(\\d{4})\\s*[.\\-/년]\\s*(\\d{1,2})\\s*[.\\-/월]\\s*(\\d{1,2})\\s*일?';
+  const fmt = m => m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  // 1) "이수일자 2026. 11. 3." 처럼 이름표가 붙은 날짜
+  let m = new RegExp('(?:이수|수료|교육|연수)\\s*(?:일자|일)\\s*[:：]?\\s*' + D).exec(t);
+  if (m) return fmt(m);
+  // 2) "2026.11.01 ~ 2026.11.30" 처럼 기간이면 끝나는 날
+  m = new RegExp(D + '\\s*[~∼\\-–]\\s*' + D).exec(t);
+  if (m) return fmt([null, m[4], m[5], m[6]]);
+  // 3) 그 밖에는 가장 늦은 날짜
+  const all = [];
+  const re = new RegExp(D, 'g');
+  while ((m = re.exec(t)) !== null) {
+    const v = fmt(m);
+    if (parseDate_(v)) all.push(v);
+  }
+  all.sort();
+  return all.length ? all[all.length - 1] : '';
+}
+
+function parseDate_(v) {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(v || '').trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return (d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3])) ? d : null;
+}
+
 /***** 도우미 함수 *****/
 function getSheet_() {
   const ss = CONFIG.SPREADSHEET_ID
@@ -247,19 +282,23 @@ function getColumns_(sh, create) {
   const lastCol = Math.max(sh.getLastColumn(), 1);
   const headers = sh.getRange(CONFIG.HEADER_ROW, 1, 1, lastCol).getValues()[0].map(h => clean_(h));
   let next = headers.reduce((m, h, i) => (h ? i + 1 : m), 0) + 1;
-  const want = {
-    name: CONFIG.COL_NAME, number: CONFIG.COL_NUMBER, file: CONFIG.COL_FILE,
-    date: CONFIG.COL_DATE, check: CONFIG.COL_CHECK
-  };
+  // [열 키, 제목, 필수 여부, 없으면 만들지]
+  const want = [
+    ['name', CONFIG.COL_NAME, true, false],
+    ['number', CONFIG.COL_NUMBER, true, false],
+    ['doneDate', CONFIG.COL_DONE_DATE, false, false],
+    ['status', CONFIG.COL_STATUS, false, false],
+    ['file', CONFIG.COL_FILE, false, true]
+  ];
   const cols = {};
-  Object.keys(want).forEach(k => {
-    const i = headers.indexOf(want[k]);
+  want.forEach(([k, title, required, autoCreate]) => {
+    const i = headers.indexOf(title);
     if (i !== -1) { cols[k] = i + 1; return; }
-    if (k === 'name') {
-      throw new Error(CONFIG.HEADER_ROW + "행에서 '" + want[k] + "' 제목을 찾지 못했어요.");
+    if (required) {
+      throw new Error(CONFIG.HEADER_ROW + "행에서 '" + title + "' 제목을 찾지 못했어요.");
     }
-    if (create) {
-      sh.getRange(CONFIG.HEADER_ROW, next).setValue(want[k]);
+    if (create && autoCreate) {
+      sh.getRange(CONFIG.HEADER_ROW, next).setValue(title);
       cols[k] = next++;
     } else {
       cols[k] = null;
