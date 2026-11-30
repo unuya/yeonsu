@@ -1,0 +1,308 @@
+/**************************************************************
+ * 연수 이수증 제출 웹앱 - 백엔드 (Google Apps Script)
+ *  화면(index.html)은 GitHub Pages에 있고, 이 코드는 구글 시트에 붙어서
+ *  이름 목록 제공, 이수증 읽기, 시트 입력을 맡습니다.
+ *  - 교직원이 이름(자동 완성)과 이수증을 올리면
+ *  - 이수증 글자를 읽어 연수번호를 찾고
+ *  - 본인 확인 후 구글 시트에 연수번호·이수증 링크를 입력하고
+ *  - 이수증 파일은 드라이브 폴더에 "이름_연수번호" 이름으로 모아 둡니다.
+ **************************************************************/
+
+/***** 설정: 필요하면 여기만 고치세요 *****/
+const CONFIG = {
+  SPREADSHEET_ID: '',            // 비워 두면 이 스크립트가 붙어 있는 시트를 사용
+  SHEET_NAME: '명단',             // 명단이 있는 탭 이름
+  HEADER_ROW: 1,                  // 제목이 있는 행
+
+  // 1행 제목 이름 (이름 열만 필수, 나머지는 없으면 자동으로 만들어짐)
+  COL_NAME: '이름',
+  COL_NUMBER: '연수번호',
+  COL_FILE: '이수증',
+  COL_DATE: '제출일시',
+  COL_CHECK: '확인',
+
+  ROOT_FOLDER_NAME: '연수 이수증',  // 내 드라이브에 만들어질 폴더
+  TRAINING_NAME: '2026 연수',       // 그 안에 만들어질 하위 폴더 (연수 이름으로 바꾸세요)
+
+  // true: 이수증에서 입력한 이름을 못 찾으면 제출을 막음
+  // false: 제출은 받되 시트 '확인' 칸에 "이름 확인 필요"라고 표시 (글자 인식 오류 대비)
+  BLOCK_NAME_MISMATCH: false,
+
+  MAX_MB: 10,                     // 올릴 수 있는 파일 최대 크기
+
+  // 학교 코드: 비워 두면 주소를 아는 누구나 사용 가능.
+  // 값을 넣으면(예: '1234') 교직원이 처음 한 번 이 코드를 입력해야 명단을 보고 제출할 수 있음.
+  ACCESS_CODE: ''
+};
+
+/***** API: GitHub Pages 화면이 여기로 요청을 보냄 *****/
+function doGet(e) {
+  const p = (e && e.parameter) || {};
+  return respond_(() => {
+    if (p.action === 'names') {
+      checkCode_(p.code);
+      return { names: getNames() };
+    }
+    return { message: '연수 이수증 API가 동작 중이에요.' };
+  });
+}
+
+function doPost(e) {
+  return respond_(() => {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    checkCode_(body.code);
+    if (body.action === 'analyze') return analyzeCertificate(body);
+    if (body.action === 'confirm') return confirmSubmission(body.token, body.number);
+    throw new Error('알 수 없는 요청이에요.');
+  });
+}
+
+function respond_(fn) {
+  let out;
+  try {
+    out = Object.assign({ ok: true }, fn());
+  } catch (err) {
+    out = { ok: false, error: String(err && err.message ? err.message : err), needCode: !!(err && err.needCode) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function checkCode_(code) {
+  if (!CONFIG.ACCESS_CODE) return;
+  if (String(code || '').trim() !== String(CONFIG.ACCESS_CODE)) {
+    const err = new Error('학교 코드가 맞지 않아요.');
+    err.needCode = true;
+    throw err;
+  }
+}
+
+/***** 처음 한 번 실행: 권한 허용 + 열·폴더 만들기 *****/
+function setup() {
+  const sh = getSheet_();
+  getColumns_(sh, true);
+  getTrainingFolder_();
+  getPendingFolder_();
+  Logger.log('준비 완료! 명단 인원: ' + getNames().length + '명');
+}
+
+/***** 자동 완성용 이름 목록 *****/
+function getNames() {
+  const sh = getSheet_();
+  const cols = getColumns_(sh, false);
+  const n = sh.getLastRow() - CONFIG.HEADER_ROW;
+  if (n <= 0) return [];
+  const names = sh.getRange(CONFIG.HEADER_ROW + 1, cols.name, n, 1).getValues()
+    .map(r => clean_(r[0]))
+    .filter(Boolean);
+  return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b, 'ko'));
+}
+
+/***** 1단계: 이수증 읽기 *****/
+function analyzeCertificate(payload) {
+  const name = clean_(payload && payload.name);
+  if (!name) throw new Error('이름을 입력해 주세요.');
+
+  const sh = getSheet_();
+  const cols = getColumns_(sh, false);
+  const rows = findRows_(sh, cols, name);
+  if (rows.length === 0) throw new Error('명단에 없는 이름이에요. 목록에서 골라 주세요.');
+  if (rows.length > 1) throw new Error('같은 이름이 명단에 여러 명 있어요. 담당 선생님께 알려 주세요.');
+
+  const mime = String(payload.mimeType || '');
+  if (!/^(application\/pdf|image\/(jpeg|png|gif|webp|bmp))$/.test(mime)) {
+    throw new Error('PDF 또는 사진 파일(JPG, PNG)만 올릴 수 있어요.');
+  }
+  const bytes = Utilities.base64Decode(String(payload.data || ''));
+  if (bytes.length === 0) throw new Error('파일이 비어 있어요.');
+  if (bytes.length > CONFIG.MAX_MB * 1024 * 1024) {
+    throw new Error('파일이 너무 커요. ' + CONFIG.MAX_MB + 'MB 이하로 올려 주세요.');
+  }
+
+  const stamp = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyyMMdd_HHmmss');
+  const ext = extOf_(payload.fileName, mime);
+  const blob = Utilities.newBlob(bytes, mime, name + '_' + stamp + ext);
+  const file = getPendingFolder_().createFile(blob);
+
+  let text = '';
+  try {
+    text = ocr_(file.getBlob());
+  } catch (e) {
+    text = ''; // 글자 인식에 실패해도 직접 입력으로 진행
+  }
+
+  const nameFound = text.replace(/\s+/g, '').indexOf(name.replace(/\s+/g, '')) !== -1;
+  if (CONFIG.BLOCK_NAME_MISMATCH && !nameFound) {
+    file.setTrashed(true);
+    return { blocked: true };
+  }
+
+  const token = Utilities.getUuid();
+  CacheService.getScriptCache().put(
+    'p_' + token,
+    JSON.stringify({ fileId: file.getId(), name: name, nameFound: nameFound, ext: ext }),
+    21600 // 6시간 안에 확인해야 함
+  );
+
+  return {
+    blocked: false,
+    token: token,
+    nameFound: nameFound,
+    candidates: extractNumbers_(text),
+    readOk: text.trim().length > 0
+  };
+}
+
+/***** 2단계: 확인한 번호로 시트에 입력 *****/
+function confirmSubmission(token, number) {
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get('p_' + String(token || ''));
+  if (!raw) throw new Error('확인 시간이 지났어요. 처음부터 다시 올려 주세요.');
+  const p = JSON.parse(raw);
+
+  number = String(number || '').replace(/\s+/g, ' ').trim();
+  if (!number) throw new Error('연수번호를 입력해 주세요.');
+  if (number.length > 60) throw new Error('연수번호가 너무 길어요. 다시 확인해 주세요.');
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet_();
+    const cols = getColumns_(sh, true);
+    const rows = findRows_(sh, cols, p.name);
+    if (rows.length !== 1) throw new Error('명단에서 이름을 찾지 못했어요. 담당 선생님께 알려 주세요.');
+    const row = rows[0];
+
+    // 파일 정리: "이름_연수번호.pdf"로 바꿔서 연수 폴더로 옮기기
+    const file = DriveApp.getFileById(p.fileId);
+    file.setName(p.name + '_' + number.replace(/[\\/:*?"<>|]/g, '-') + p.ext);
+    file.moveTo(getTrainingFolder_());
+
+    // 시트 입력 (이전 제출 파일은 지우지 않고 링크만 새 파일로 바뀜)
+    const safeNumber = /^[=+\-@]/.test(number) ? "'" + number : number;
+    sh.getRange(row, cols.number).setNumberFormat('@').setValue(safeNumber);
+    sh.getRange(row, cols.file).setRichTextValue(
+      SpreadsheetApp.newRichTextValue().setText('이수증 보기').setLinkUrl(file.getUrl()).build()
+    );
+    sh.getRange(row, cols.date).setValue(new Date()).setNumberFormat('yyyy-mm-dd hh:mm');
+    sh.getRange(row, cols.check).setValue(p.nameFound ? '' : '이름 확인 필요');
+
+    cache.remove('p_' + token);
+  } finally {
+    lock.releaseLock();
+  }
+  return { name: p.name, number: number };
+}
+
+/***** 글자 인식 (구글 드라이브 OCR) *****/
+function ocr_(blob) {
+  const doc = Drive.Files.create(
+    { name: 'ocr_temp_' + Date.now(), mimeType: MimeType.GOOGLE_DOCS },
+    blob,
+    { ocrLanguage: 'ko' }
+  );
+  try {
+    return DocumentApp.openById(doc.id).getBody().getText();
+  } finally {
+    DriveApp.getFileById(doc.id).setTrashed(true);
+  }
+}
+
+/***** 연수번호 후보 찾기 *****/
+function extractNumbers_(text) {
+  const t = String(text || '').replace(/[–—−‐]/g, '-');
+  const patterns = [
+    // "연수번호: 2026-00123", "이수번호 A12345" 처럼 이름표가 붙은 번호
+    /(?:연수|이수증?|증서|발급|수료증?|문서)\s*번\s*호\s*[:：.]?\s*([A-Za-z0-9][A-Za-z0-9_]*(?:\s*-\s*[A-Za-z0-9가-힣]+)*)/g,
+    // "제 2026-충남-00123 호"
+    /제\s*([A-Za-z0-9가-힣]+(?:\s*-\s*[A-Za-z0-9가-힣]+)*)\s*호/g,
+    // 하이픈이 들어간 번호 "2026-00123"
+    /(\d{4}\s*-\s*[A-Za-z0-9가-힣]+(?:\s*-\s*[A-Za-z0-9가-힣]+)*)/g
+  ];
+  const out = [];
+  patterns.forEach(re => {
+    let m;
+    while ((m = re.exec(t)) !== null) {
+      const v = m[1].replace(/\s+/g, '');
+      if (!/\d/.test(v)) continue;                         // 숫자가 없으면 제외
+      if (v.length < 3 || v.length > 40) continue;
+      if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(v)) continue;     // 날짜 제외
+      if (out.indexOf(v) === -1) out.push(v);
+    }
+  });
+  return out.slice(0, 5);
+}
+
+/***** 도우미 함수 *****/
+function getSheet_() {
+  const ss = CONFIG.SPREADSHEET_ID
+    ? SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID)
+    : SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('시트를 찾지 못했어요. CONFIG.SPREADSHEET_ID에 시트 ID를 넣어 주세요.');
+  const sh = ss.getSheetByName(CONFIG.SHEET_NAME);
+  if (!sh) throw new Error("'" + CONFIG.SHEET_NAME + "' 탭을 찾지 못했어요.");
+  return sh;
+}
+
+function getColumns_(sh, create) {
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const headers = sh.getRange(CONFIG.HEADER_ROW, 1, 1, lastCol).getValues()[0].map(h => clean_(h));
+  let next = headers.reduce((m, h, i) => (h ? i + 1 : m), 0) + 1;
+  const want = {
+    name: CONFIG.COL_NAME, number: CONFIG.COL_NUMBER, file: CONFIG.COL_FILE,
+    date: CONFIG.COL_DATE, check: CONFIG.COL_CHECK
+  };
+  const cols = {};
+  Object.keys(want).forEach(k => {
+    const i = headers.indexOf(want[k]);
+    if (i !== -1) { cols[k] = i + 1; return; }
+    if (k === 'name') {
+      throw new Error(CONFIG.HEADER_ROW + "행에서 '" + want[k] + "' 제목을 찾지 못했어요.");
+    }
+    if (create) {
+      sh.getRange(CONFIG.HEADER_ROW, next).setValue(want[k]);
+      cols[k] = next++;
+    } else {
+      cols[k] = null;
+    }
+  });
+  return cols;
+}
+
+function findRows_(sh, cols, name) {
+  const n = sh.getLastRow() - CONFIG.HEADER_ROW;
+  if (n <= 0) return [];
+  const vals = sh.getRange(CONFIG.HEADER_ROW + 1, cols.name, n, 1).getValues();
+  const rows = [];
+  vals.forEach((r, i) => { if (clean_(r[0]) === name) rows.push(CONFIG.HEADER_ROW + 1 + i); });
+  return rows;
+}
+
+function getRootFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('ROOT_FOLDER_ID');
+  if (id) {
+    try {
+      const f = DriveApp.getFolderById(id);
+      if (!f.isTrashed()) return f;
+    } catch (e) { /* 폴더가 지워졌으면 새로 만듦 */ }
+  }
+  const f = DriveApp.createFolder(CONFIG.ROOT_FOLDER_NAME);
+  props.setProperty('ROOT_FOLDER_ID', f.getId());
+  return f;
+}
+
+function getSubFolder_(parent, name) {
+  const it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+
+function getTrainingFolder_() { return getSubFolder_(getRootFolder_(), CONFIG.TRAINING_NAME); }
+function getPendingFolder_() { return getSubFolder_(getRootFolder_(), '_확인 대기'); }
+
+function clean_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+
+function extOf_(fileName, mime) {
+  const m = String(fileName || '').match(/\.[A-Za-z0-9]{2,5}$/);
+  if (m) return m[0].toLowerCase();
+  return { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png' }[mime] || '';
+}

@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>연수 이수증 제출</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px; background: #f4f6f9; color: #1f2937;
+    font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  }
+  .card {
+    max-width: 480px; margin: 0 auto; background: #fff; border-radius: 16px;
+    padding: 28px 24px; box-shadow: 0 4px 20px rgba(0,0,0,.06);
+  }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .sub { color: #6b7280; font-size: 14px; margin: 0 0 24px; line-height: 1.5; }
+  label { display: block; font-weight: 600; font-size: 15px; margin: 18px 0 8px; }
+  input[type=text] {
+    width: 100%; padding: 12px 14px; font-size: 16px; border: 1px solid #d1d5db;
+    border-radius: 10px; outline: none;
+  }
+  input[type=text]:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.15); }
+  .file-box {
+    border: 2px dashed #cbd5e1; border-radius: 12px; padding: 20px; text-align: center;
+    color: #64748b; cursor: pointer; font-size: 14px; transition: .15s;
+  }
+  .file-box:hover, .file-box.drag { border-color: #2563eb; background: #f0f5ff; }
+  .file-box strong { color: #1f2937; display: block; margin-top: 4px; word-break: break-all; }
+  input[type=file] { display: none; }
+  button {
+    width: 100%; margin-top: 24px; padding: 14px; font-size: 16px; font-weight: 700;
+    border: 0; border-radius: 10px; background: #2563eb; color: #fff; cursor: pointer;
+  }
+  button:disabled { background: #94a3b8; cursor: default; }
+  button.ghost { background: #fff; color: #2563eb; border: 1px solid #2563eb; margin-top: 10px; }
+  .msg { margin-top: 16px; padding: 12px 14px; border-radius: 10px; font-size: 14px; line-height: 1.5; }
+  .msg.err { background: #fef2f2; color: #b91c1c; }
+  .msg.warn { background: #fffbeb; color: #92400e; }
+  .msg.info { background: #eff6ff; color: #1e40af; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .chip {
+    width: auto; margin: 0; padding: 6px 12px; font-size: 14px; font-weight: 500;
+    background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; border-radius: 999px;
+  }
+  .done { text-align: center; }
+  .done .big { font-size: 48px; }
+  .done p { font-size: 16px; line-height: 1.6; }
+  .spinner {
+    display: inline-block; width: 16px; height: 16px; border: 2px solid #fff;
+    border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite;
+    vertical-align: -3px; margin-right: 6px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="card">
+
+  <!-- 0단계: 학교 코드 (설정한 경우에만 보임) -->
+  <section id="step0" class="hidden">
+    <h1>학교 코드 입력</h1>
+    <p class="sub">담당 선생님께 받은 학교 코드를 입력해 주세요.</p>
+    <input type="text" id="code" placeholder="학교 코드" autocomplete="off">
+    <button id="btnCode">확인</button>
+    <div id="msg0"></div>
+  </section>
+
+  <!-- 1단계: 이름 + 파일 -->
+  <section id="step1" class="hidden">
+    <h1>연수 이수증 제출</h1>
+    <p class="sub">이름을 입력하고 이수증(PDF 또는 사진)을 올려 주세요.<br>연수번호는 자동으로 찾아 드려요.</p>
+
+    <label for="name">이름</label>
+    <input type="text" id="name" list="nameList" placeholder="이름 입력 (명단에서 자동 완성)" autocomplete="off">
+    <datalist id="nameList"></datalist>
+
+    <label>이수증</label>
+    <div class="file-box" id="fileBox">
+      눌러서 파일 선택 또는 여기로 끌어다 놓기
+      <strong id="fileName"></strong>
+    </div>
+    <input type="file" id="file" accept=".pdf,image/jpeg,image/png">
+
+    <button id="btnAnalyze">이수증 확인하기</button>
+    <div id="msg1"></div>
+  </section>
+
+  <!-- 2단계: 번호 확인 -->
+  <section id="step2" class="hidden">
+    <h1>연수번호 확인</h1>
+    <p class="sub" id="who"></p>
+    <div id="msg2"></div>
+
+    <label for="number">연수번호</label>
+    <input type="text" id="number" placeholder="이수증에 적힌 연수번호">
+    <div class="chips" id="chips"></div>
+
+    <button id="btnConfirm">이 번호로 제출</button>
+    <button class="ghost" id="btnBack">다시 올리기</button>
+    <div id="msg3"></div>
+  </section>
+
+  <!-- 3단계: 완료 -->
+  <section id="step3" class="hidden done">
+    <div class="big">✅</div>
+    <p id="doneText"></p>
+    <button class="ghost" id="btnAgain">다른 이수증 제출하기</button>
+  </section>
+
+</div>
+
+<script src="config.js"></script>
+<script>
+  const MAX_MB = 10;
+  const SCRIPT_URL = (window.YEONSU_CONFIG && window.YEONSU_CONFIG.SCRIPT_URL || '').trim();
+  let names = [];
+  let selectedFile = null;
+  let token = null;
+  let currentName = '';
+  let code = '';
+  try { code = localStorage.getItem('yeonsu_code') || ''; } catch (e) {}
+
+  const $ = id => document.getElementById(id);
+
+  function showMsg(boxId, type, text) {
+    const box = $(boxId);
+    box.innerHTML = '';
+    if (!text) return;
+    const d = document.createElement('div');
+    d.className = 'msg ' + type;
+    d.textContent = text;
+    box.appendChild(d);
+  }
+
+  function setBusy(btn, busy, label) {
+    btn.disabled = busy;
+    btn.innerHTML = '';
+    if (busy) {
+      const s = document.createElement('span');
+      s.className = 'spinner';
+      btn.appendChild(s);
+    }
+    btn.appendChild(document.createTextNode(label));
+  }
+
+  function show(step) {
+    ['step0', 'step1', 'step2', 'step3'].forEach(s => $(s).classList.toggle('hidden', s !== step));
+  }
+
+  // 백엔드(Apps Script) 호출
+  async function api(body) {
+    let res;
+    if (!body) {
+      res = await fetch(SCRIPT_URL + '?action=names&code=' + encodeURIComponent(code));
+    } else {
+      body.code = code;
+      res = await fetch(SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // 사전 요청(CORS) 없이 보내기
+        body: JSON.stringify(body)
+      });
+    }
+    const data = await res.json();
+    if (!data.ok) {
+      const err = new Error(data.error || '오류가 났어요.');
+      err.needCode = data.needCode;
+      throw err;
+    }
+    return data;
+  }
+
+  // 명단 불러오기 (자동 완성)
+  async function loadNames() {
+    try {
+      const data = await api();
+      names = data.names || [];
+      const dl = $('nameList');
+      dl.innerHTML = '';
+      names.forEach(n => {
+        const o = document.createElement('option');
+        o.value = n;
+        dl.appendChild(o);
+      });
+      show('step1');
+      return true;
+    } catch (e) {
+      if (e.needCode) { show('step0'); return false; }
+      show('step1');
+      showMsg('msg1', 'err', '명단을 불러오지 못했어요: ' + e.message);
+      return false;
+    }
+  }
+
+  if (!SCRIPT_URL) {
+    show('step1');
+    showMsg('msg1', 'err', '아직 설정이 끝나지 않았어요. (관리자: config.js에 Apps Script 웹 앱 주소를 넣어 주세요.)');
+    $('btnAnalyze').disabled = true;
+  } else {
+    loadNames();
+  }
+
+  // 학교 코드
+  $('btnCode').addEventListener('click', async () => {
+    code = $('code').value.trim();
+    if (!code) return showMsg('msg0', 'err', '학교 코드를 입력해 주세요.');
+    const btn = $('btnCode');
+    setBusy(btn, true, '확인 중…');
+    const ok = await loadNames();
+    setBusy(btn, false, '확인');
+    if (ok) {
+      try { localStorage.setItem('yeonsu_code', code); } catch (e) {}
+    } else {
+      showMsg('msg0', 'err', '학교 코드가 맞지 않아요.');
+    }
+  });
+
+  // 파일 선택
+  const fileBox = $('fileBox');
+  fileBox.addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', e => pickFile(e.target.files[0]));
+  fileBox.addEventListener('dragover', e => { e.preventDefault(); fileBox.classList.add('drag'); });
+  fileBox.addEventListener('dragleave', () => fileBox.classList.remove('drag'));
+  fileBox.addEventListener('drop', e => {
+    e.preventDefault();
+    fileBox.classList.remove('drag');
+    pickFile(e.dataTransfer.files[0]);
+  });
+
+  function pickFile(f) {
+    if (!f) return;
+    if (!/^(application\/pdf|image\/(jpeg|png))$/.test(f.type)) {
+      showMsg('msg1', 'err', 'PDF 또는 사진 파일(JPG, PNG)만 올릴 수 있어요.');
+      return;
+    }
+    if (f.size > MAX_MB * 1024 * 1024) {
+      showMsg('msg1', 'err', '파일이 너무 커요. ' + MAX_MB + 'MB 이하로 올려 주세요.');
+      return;
+    }
+    selectedFile = f;
+    $('fileName').textContent = f.name;
+    showMsg('msg1', '', '');
+  }
+
+  function readBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1]);
+      r.onerror = () => reject(new Error('파일을 읽지 못했어요. 다시 선택해 주세요.'));
+      r.readAsDataURL(file);
+    });
+  }
+
+  // 1단계: 이수증 읽기
+  $('btnAnalyze').addEventListener('click', async () => {
+    const name = $('name').value.replace(/\s+/g, ' ').trim();
+    if (!name) return showMsg('msg1', 'err', '이름을 입력해 주세요.');
+    if (names.length && names.indexOf(name) === -1) {
+      return showMsg('msg1', 'err', '명단에 없는 이름이에요. 입력하면 나오는 목록에서 골라 주세요.');
+    }
+    if (!selectedFile) return showMsg('msg1', 'err', '이수증 파일을 올려 주세요.');
+
+    const btn = $('btnAnalyze');
+    setBusy(btn, true, '이수증 읽는 중… (10~20초)');
+    showMsg('msg1', '', '');
+    try {
+      const data = await readBase64(selectedFile);
+      const res = await api({
+        action: 'analyze',
+        name: name,
+        fileName: selectedFile.name,
+        mimeType: selectedFile.type,
+        data: data
+      });
+      if (res.blocked) {
+        showMsg('msg1', 'err', '이수증에서 "' + name + '" 이름을 찾지 못했어요. 본인 이수증이 맞는지 확인해 주세요.');
+        return;
+      }
+      token = res.token;
+      currentName = name;
+      openStep2(res);
+    } catch (e) {
+      showMsg('msg1', 'err', e.message);
+    } finally {
+      setBusy(btn, false, '이수증 확인하기');
+    }
+  });
+
+  function openStep2(res) {
+    $('who').textContent = currentName + ' 선생님, 아래 번호가 이수증과 같은지 확인해 주세요.';
+    const c = res.candidates || [];
+    $('number').value = c[0] || '';
+
+    const chips = $('chips');
+    chips.innerHTML = '';
+    if (c.length > 1) {
+      c.forEach(v => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip';
+        b.textContent = v;
+        b.addEventListener('click', () => { $('number').value = v; });
+        chips.appendChild(b);
+      });
+    }
+
+    if (!res.readOk) {
+      showMsg('msg2', 'warn', '이수증 글자를 읽지 못했어요. 이수증을 보고 연수번호를 직접 입력해 주세요.');
+    } else if (!c.length) {
+      showMsg('msg2', 'warn', '연수번호를 찾지 못했어요. 이수증을 보고 직접 입력해 주세요.');
+    } else if (!res.nameFound) {
+      showMsg('msg2', 'warn', '이수증에서 이름을 찾지 못했어요. 본인 이수증이 맞는지 한 번 더 확인해 주세요.');
+    } else if (c.length > 1) {
+      showMsg('msg2', 'info', '번호 후보가 여러 개예요. 맞는 번호를 눌러 고르거나 직접 고쳐 주세요.');
+    } else {
+      showMsg('msg2', '', '');
+    }
+    showMsg('msg3', '', '');
+    show('step2');
+    $('number').focus();
+  }
+
+  // 2단계: 제출
+  $('btnConfirm').addEventListener('click', async () => {
+    const num = $('number').value.trim();
+    if (!num) return showMsg('msg3', 'err', '연수번호를 입력해 주세요.');
+    const btn = $('btnConfirm');
+    setBusy(btn, true, '제출하는 중…');
+    try {
+      const r = await api({ action: 'confirm', token: token, number: num });
+      $('doneText').textContent = r.name + ' 선생님, 연수번호 ' + r.number + ' 제출이 완료되었어요.';
+      show('step3');
+    } catch (e) {
+      showMsg('msg3', 'err', e.message);
+    } finally {
+      setBusy(btn, false, '이 번호로 제출');
+    }
+  });
+
+  function reset() {
+    token = null;
+    selectedFile = null;
+    $('file').value = '';
+    $('fileName').textContent = '';
+    $('name').value = '';
+    showMsg('msg1', '', '');
+    show('step1');
+  }
+  $('btnBack').addEventListener('click', reset);
+  $('btnAgain').addEventListener('click', reset);
+</script>
+</body>
+</html>
