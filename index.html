@@ -62,7 +62,7 @@
   <!-- 0단계: 학교 코드 (설정한 경우에만 보임) -->
   <section id="step0" class="hidden">
     <h1>학교 코드 입력</h1>
-    <p class="sub">담당 선생님께 받은 학교 코드를 입력해 주세요.</p>
+    <p class="sub">담당자에게 받은 학교 코드를 입력해 주세요.</p>
     <input type="text" id="code" placeholder="학교 코드" autocomplete="off">
     <button id="btnCode">확인</button>
     <div id="msg0"></div>
@@ -292,7 +292,7 @@
   });
 
   function openStep2(res) {
-    $('who').textContent = currentName + ' 선생님, 연수번호와 이수일자가 이수증과 같은지 확인해 주세요.';
+    $('who').textContent = currentName + '님, 연수번호와 이수일자가 이수증과 같은지 확인해 주세요.';
     const c = res.candidates || [];
     $('number').value = c[0] || '';
     $('doneDate').value = res.doneDate || '';
@@ -338,7 +338,7 @@
     setBusy(btn, true, '제출하는 중…');
     try {
       const r = await api({ action: 'confirm', token: token, number: num, doneDate: doneDate });
-      $('doneText').textContent = r.name + ' 선생님, 연수번호 ' + r.number + ' 제출이 완료되었어요.';
+      $('doneText').textContent = r.name + '님, 연수번호 ' + r.number + ' 제출이 완료되었어요.';
       show('step3');
     } catch (e) {
       showMsg('msg3', 'err', e.message);

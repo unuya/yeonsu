@@ -10,7 +10,9 @@
 
 /***** 설정: 필요하면 여기만 고치세요 *****/
 const CONFIG = {
-  SPREADSHEET_ID: '1SSlv6_1VDWL8CmlIHN-XVa5EuZeuH5fEbcJG9NYOsmU',
+  // ※ 이 파일은 공개 저장소에 있으므로 시트 ID와 학교 코드는 비워 두고,
+  //    Apps Script 편집기에 붙여 넣은 뒤에만 입력하세요.
+  SPREADSHEET_ID: '',               // 비워 두면 이 스크립트가 붙어 있는 시트를 사용
   SHEET_NAME: '이수증 수합 현황',   // 명단이 있는 탭 이름
   HEADER_ROW: 9,                    // 제목(성명, 연수번호 …)이 있는 행
 
@@ -33,7 +35,9 @@ const CONFIG = {
 
   // 학교 코드: 비워 두면 주소를 아는 누구나 사용 가능.
   // 값을 넣으면(예: '1234') 교직원이 처음 한 번 이 코드를 입력해야 명단을 보고 제출할 수 있음.
-  ACCESS_CODE: ''
+  ACCESS_CODE: '',
+
+  STATUS_NONE: '미제출'             // 이수증을 지우면 제출상태 칸에 들어갈 값
 };
 
 /***** API: GitHub Pages 화면이 여기로 요청을 보냄 *****/
@@ -86,6 +90,66 @@ function setup() {
   Logger.log('준비 완료! 명단 인원: ' + getNames().length + '명');
 }
 
+/***** 시트 메뉴: 시트를 열면 위쪽에 '연수 이수증' 메뉴가 생김 *****/
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('연수 이수증')
+    .addItem('지운 이수증 지금 반영하기', 'syncDeletedFilesWithAlert')
+    .addToUi();
+}
+
+/***** 처음 한 번 실행: 10분마다 '지운 이수증 반영'을 자동으로 돌림 *****/
+function installTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'syncDeletedFiles')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('syncDeletedFiles').timeBased().everyMinutes(10).create();
+  Logger.log('자동 반영 설정 완료: 10분마다 확인해요. 지금 반영된 행: ' + syncDeletedFiles() + '개');
+}
+
+function syncDeletedFilesWithAlert() {
+  const n = syncDeletedFiles();
+  SpreadsheetApp.getUi().alert(n ? n + '명의 제출 기록을 미제출로 되돌렸어요.' : '지워진 이수증이 없어요.');
+}
+
+/***** 드라이브에서 이수증을 지우면(휴지통 포함) 그 행을 미제출로 되돌림 *****/
+function syncDeletedFiles() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return 0;
+  let changed = 0;
+  try {
+    const sh = getSheet_();
+    const cols = getColumns_(sh, false);
+    if (!cols.file) return 0;
+    const n = sh.getLastRow() - CONFIG.HEADER_ROW;
+    if (n <= 0) return 0;
+    const links = sh.getRange(CONFIG.HEADER_ROW + 1, cols.file, n, 1).getRichTextValues();
+    links.forEach((r, i) => {
+      const url = r[0] && r[0].getLinkUrl();
+      const m = url && /\/d\/([A-Za-z0-9_-]+)/.exec(url);
+      if (!m) return;                                   // 링크가 없는 행은 건너뜀
+      if (!isFileDeleted_(m[1])) return;
+      const row = CONFIG.HEADER_ROW + 1 + i;
+      sh.getRange(row, cols.number).clearContent().setNote('');
+      if (cols.doneDate) sh.getRange(row, cols.doneDate).clearContent();
+      if (cols.status) sh.getRange(row, cols.status).setValue(CONFIG.STATUS_NONE);
+      sh.getRange(row, cols.file).clearContent();
+      changed++;
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return changed;
+}
+
+function isFileDeleted_(id) {
+  try {
+    return DriveApp.getFileById(id).isTrashed();
+  } catch (e) {
+    // 완전히 지워진 파일만 '삭제됨'으로 봄. 잠깐의 오류로 기록이 지워지지 않게 함
+    return /not found|no item|찾을 수 없|존재하지/i.test(String(e && e.message));
+  }
+}
+
 /***** 자동 완성용 이름 목록 *****/
 function getNames() {
   const sh = getSheet_();
@@ -107,7 +171,7 @@ function analyzeCertificate(payload) {
   const cols = getColumns_(sh, false);
   const rows = findRows_(sh, cols, name);
   if (rows.length === 0) throw new Error('명단에 없는 이름이에요. 목록에서 골라 주세요.');
-  if (rows.length > 1) throw new Error('같은 이름이 명단에 여러 명 있어요. 담당 선생님께 알려 주세요.');
+  if (rows.length > 1) throw new Error('같은 이름이 명단에 여러 명 있어요. 담당자에게 알려 주세요.');
 
   const mime = String(payload.mimeType || '');
   if (!/^(application\/pdf|image\/(jpeg|png|gif|webp|bmp))$/.test(mime)) {
@@ -173,7 +237,7 @@ function confirmSubmission(token, number, doneDate) {
     const sh = getSheet_();
     const cols = getColumns_(sh, true);
     const rows = findRows_(sh, cols, p.name);
-    if (rows.length !== 1) throw new Error('명단에서 이름을 찾지 못했어요. 담당 선생님께 알려 주세요.');
+    if (rows.length !== 1) throw new Error('명단에서 이름을 찾지 못했어요. 담당자에게 알려 주세요.');
     const row = rows[0];
 
     // 파일 정리: "이름_연수번호.pdf"로 바꿔서 연수 폴더로 옮기기
