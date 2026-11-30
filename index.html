@@ -277,6 +277,10 @@
         mimeType: selectedFile.type,
         data: data
       });
+      if (res.rejected) {
+        showMsg('msg1', 'err', '❌ 제출되지 않았어요. ' + res.reason + ' (이수 처리되지 않았어요)');
+        return;
+      }
       if (res.blocked) {
         showMsg('msg1', 'err', '이수증에서 "' + name + '" 이름을 찾지 못했어요. 본인 이수증이 맞는지 확인해 주세요.');
         return;
@@ -310,7 +314,12 @@
       });
     }
 
-    if (!res.readOk) {
+    const prev = res.previous;
+    $('btnConfirm').textContent = prev ? '새 이수증으로 다시 제출' : '이 번호로 제출';
+    if (prev) {
+      showMsg('msg2', 'info', '이미 제출한 기록이 있어요' + (prev.number ? ' (연수번호 ' + prev.number + ')' : '') +
+        '. 다시 제출하면 이전 이수증은 지워지고 새 이수증으로 바뀌어요.');
+    } else if (!res.readOk) {
       showMsg('msg2', 'warn', '이수증 글자를 읽지 못했어요. 이수증을 보고 연수번호를 직접 입력해 주세요.');
     } else if (!c.length) {
       showMsg('msg2', 'warn', '연수번호를 찾지 못했어요. 이수증을 보고 직접 입력해 주세요.');
@@ -335,6 +344,7 @@
       return showMsg('msg3', 'err', '이수일자를 2026-11-30 형식으로 입력해 주세요.');
     }
     const btn = $('btnConfirm');
+    const label = btn.textContent;
     setBusy(btn, true, '제출하는 중…');
     try {
       const r = await api({ action: 'confirm', token: token, number: num, doneDate: doneDate });
@@ -343,7 +353,7 @@
     } catch (e) {
       showMsg('msg3', 'err', e.message);
     } finally {
-      setBusy(btn, false, '이 번호로 제출');
+      setBusy(btn, false, label);
     }
   });
 

@@ -31,6 +31,11 @@ const CONFIG = {
   // false: 제출은 받되 연수번호 칸에 "이름 확인 필요" 메모를 남김 (글자 인식 오류 대비)
   BLOCK_NAME_MISMATCH: false,
 
+  // 이수증인지 확인하는 글자: 이 중 하나라도 있어야 이수증으로 인정
+  CERT_WORDS: ['이수증', '수료증', '이수', '수료', '증서', 'certificate'],
+  // 이 연수의 이수증인지 확인하는 글자 (띄어쓰기 무시): 하나라도 있어야 인정. 비워 두면 확인 안 함
+  TRAINING_WORDS: ['장애인식', '장애인인식'],
+
   MAX_MB: 10,                       // 올릴 수 있는 파일 최대 크기
 
   // 학교 코드: 비워 두면 주소를 아는 누구나 사용 가능.
@@ -126,10 +131,9 @@ function syncDeletedFiles() {
     if (n <= 0) return 0;
     const links = sh.getRange(CONFIG.HEADER_ROW + 1, cols.file, n, 1).getRichTextValues();
     links.forEach((r, i) => {
-      const url = r[0] && r[0].getLinkUrl();
-      const m = url && /\/d\/([A-Za-z0-9_-]+)/.exec(url);
-      if (!m) return;                                   // 링크가 없는 행은 건너뜀
-      if (!isFileDeleted_(m[1])) return;
+      const id = fileIdFromUrl_(r[0] && r[0].getLinkUrl());
+      if (!id) return;                                  // 링크가 없는 행은 건너뜀
+      if (!isFileDeleted_(id)) return;
       const row = CONFIG.HEADER_ROW + 1 + i;
       sh.getRange(row, cols.number).clearContent().setNote('');
       if (cols.doneDate) sh.getRange(row, cols.doneDate).clearContent();
@@ -197,11 +201,23 @@ function analyzeCertificate(payload) {
     text = ''; // 글자 인식에 실패해도 직접 입력으로 진행
   }
 
+  // 이수증이 맞는지 확인: 아니면 파일을 지우고 반려
+  const reason = checkCertificate_(text);
+  if (reason) {
+    file.setTrashed(true);
+    return { rejected: true, reason: reason };
+  }
+
   const nameFound = text.replace(/\s+/g, '').indexOf(name.replace(/\s+/g, '')) !== -1;
   if (CONFIG.BLOCK_NAME_MISMATCH && !nameFound) {
     file.setTrashed(true);
     return { blocked: true };
   }
+
+  // 이미 제출한 기록이 있으면 알려 주기 (다시 제출하면 이전 이수증은 지워짐)
+  const row = rows[0];
+  const prevLink = cols.file ? linkedFileId_(sh.getRange(row, cols.file)) : '';
+  const prevNumber = clean_(sh.getRange(row, cols.number).getDisplayValue());
 
   const token = Utilities.getUuid();
   CacheService.getScriptCache().put(
@@ -216,7 +232,8 @@ function analyzeCertificate(payload) {
     nameFound: nameFound,
     candidates: extractNumbers_(text),
     doneDate: extractDoneDate_(text),
-    readOk: text.trim().length > 0
+    readOk: text.trim().length > 0,
+    previous: (prevLink || prevNumber) ? { number: prevNumber } : null
   };
 }
 
@@ -242,6 +259,9 @@ function confirmSubmission(token, number, doneDate) {
     if (rows.length !== 1) throw new Error('명단에서 이름을 찾지 못했어요. 담당자에게 알려 주세요.');
     const row = rows[0];
 
+    // 이전에 제출한 이수증 (새 이수증을 연결한 뒤 지움)
+    const oldFileId = linkedFileId_(sh.getRange(row, cols.file));
+
     // 파일 정리: "이름_연수번호.pdf"로 바꿔서 연수 폴더로 옮기기
     const file = DriveApp.getFileById(p.fileId);
     file.setName(p.name + '_' + number.replace(/[\\/:*?"<>|]/g, '-') + p.ext);
@@ -257,6 +277,11 @@ function confirmSubmission(token, number, doneDate) {
     sh.getRange(row, cols.file).setRichTextValue(
       SpreadsheetApp.newRichTextValue().setText('이수증 보기').setLinkUrl(file.getUrl()).build()
     );
+
+    // 재제출이면 이전 이수증은 휴지통으로 (30일 안에는 드라이브 휴지통에서 되살릴 수 있음)
+    if (oldFileId && oldFileId !== p.fileId) {
+      try { DriveApp.getFileById(oldFileId).setTrashed(true); } catch (e) { /* 이미 지워졌으면 무시 */ }
+    }
 
     cache.remove('p_' + token);
   } finally {
@@ -331,6 +356,32 @@ function parseDate_(v) {
   if (!m) return null;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return (d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3])) ? d : null;
+}
+
+/***** 이수증 확인: 문제가 있으면 반려 사유를, 괜찮으면 빈 문자열을 돌려줌 *****/
+function checkCertificate_(text) {
+  const t = String(text || '').replace(/\s+/g, '').toLowerCase();
+  if (!t) {
+    return '파일에서 글자를 읽지 못해 이수증인지 확인할 수 없어요. 연수원에서 받은 PDF 원본이나 선명한 사진으로 다시 올려 주세요.';
+  }
+  const hasAny = words => words.some(w => t.indexOf(String(w).replace(/\s+/g, '').toLowerCase()) !== -1);
+  if (!hasAny(CONFIG.CERT_WORDS)) {
+    return '올린 파일이 이수증이 아닌 것 같아요. 이수증 파일을 올려 주세요.';
+  }
+  if (CONFIG.TRAINING_WORDS.length && !hasAny(CONFIG.TRAINING_WORDS)) {
+    return "'" + CONFIG.TRAINING_NAME + "' 이수증이 아닌 것 같아요. 이 연수의 이수증을 올려 주세요.";
+  }
+  return '';
+}
+
+function fileIdFromUrl_(url) {
+  const m = url && /\/d\/([A-Za-z0-9_-]+)/.exec(url);
+  return m ? m[1] : '';
+}
+
+function linkedFileId_(range) {
+  const rt = range.getRichTextValue();
+  return fileIdFromUrl_(rt && rt.getLinkUrl());
 }
 
 /***** 도우미 함수 *****/
