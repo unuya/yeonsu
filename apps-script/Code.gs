@@ -90,19 +90,21 @@ function setup() {
   Logger.log('준비 완료! 명단 인원: ' + getNames().length + '명');
 }
 
-/***** 시트 메뉴: 시트를 열면 위쪽에 '연수 이수증' 메뉴가 생김 *****/
-function onOpen() {
+/***** 시트 메뉴: 시트를 열면 위쪽 메뉴 줄 끝(도움말 옆)에 '연수 이수증' 메뉴가 생김 *****/
+function onOpenMenu() {
   SpreadsheetApp.getUi().createMenu('연수 이수증')
     .addItem('지운 이수증 지금 반영하기', 'syncDeletedFilesWithAlert')
     .addToUi();
 }
 
-/***** 처음 한 번 실행: 5분마다 '지운 이수증 반영'을 자동으로 돌림 *****/
+/***** 처음 한 번 실행: 5분마다 '지운 이수증 반영' + 시트 메뉴 설치 *****/
 function installTrigger() {
   ScriptApp.getProjectTriggers()
-    .filter(t => t.getHandlerFunction() === 'syncDeletedFiles')
+    .filter(t => ['syncDeletedFiles', 'onOpenMenu'].indexOf(t.getHandlerFunction()) !== -1)
     .forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('syncDeletedFiles').timeBased().everyMinutes(5).create();
+  // 시트를 열 때 '연수 이수증' 메뉴 만들기
+  ScriptApp.newTrigger('onOpenMenu').forSpreadsheet(getSheet_().getParent()).onOpen().create();
   Logger.log('자동 반영 설정 완료: 5분마다 확인해요. 지금 반영된 행: ' + syncDeletedFiles() + '개');
 }
 
