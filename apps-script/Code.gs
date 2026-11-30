@@ -97,13 +97,13 @@ function onOpen() {
     .addToUi();
 }
 
-/***** 처음 한 번 실행: 10분마다 '지운 이수증 반영'을 자동으로 돌림 *****/
+/***** 처음 한 번 실행: 5분마다 '지운 이수증 반영'을 자동으로 돌림 *****/
 function installTrigger() {
   ScriptApp.getProjectTriggers()
     .filter(t => t.getHandlerFunction() === 'syncDeletedFiles')
     .forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('syncDeletedFiles').timeBased().everyMinutes(10).create();
-  Logger.log('자동 반영 설정 완료: 10분마다 확인해요. 지금 반영된 행: ' + syncDeletedFiles() + '개');
+  ScriptApp.newTrigger('syncDeletedFiles').timeBased().everyMinutes(5).create();
+  Logger.log('자동 반영 설정 완료: 5분마다 확인해요. 지금 반영된 행: ' + syncDeletedFiles() + '개');
 }
 
 function syncDeletedFilesWithAlert() {
